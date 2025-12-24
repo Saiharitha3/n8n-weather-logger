@@ -1,0 +1,301 @@
+{
+  "name": "Weather Logger (Multi-City + Metrics + Digest) - Cloud Safe",
+  "nodes": [
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "units",
+              "value": "metric"
+            },
+            {
+              "name": "temperature_unit",
+              "value": "C"
+            },
+            {
+              "name": "timezone",
+              "value": "America/Phoenix"
+            },
+            {
+              "name": "recipient_email",
+              "value": "your-email@example.com"
+            },
+            {
+              "name": "cities",
+              "value": "[{\"city\":\"Flagstaff\",\"lat\":35.1981,\"lon\":-111.6513},{\"city\":\"Phoenix\",\"lat\":33.4484,\"lon\":-112.0740}]"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "74fdfa42-3c69-4467-affa-ef3b4b771c6d",
+      "name": "Config (Cities + TZ)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [
+        -192,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cities = JSON.parse($json.cities);\nconst units = $json.units;\nconst temperature_unit = $json.temperature_unit;\nconst timezone = $json.timezone;\nconst recipient_email = $json.recipient_email;\n\nreturn cities.map(c => ({\n  json: {\n    city_config: c,\n    units,\n    temperature_unit,\n    timezone,\n    recipient_email\n  }\n}));"
+      },
+      "id": "c2b82084-6039-4472-8199-65077d95c36c",
+      "name": "Expand Cities to Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.item.json;\nconst tz = $node[\"Expand Cities to Items\"].json.timezone || 'America/Phoenix';\nconst unit = $node[\"Expand Cities to Items\"].json.temperature_unit || 'C';\n\n// timestamps\nconst runAtUtc = new Date().toISOString();\nconst runAtLocal = new Date().toLocaleString('en-US', {\n  timeZone: tz,\n  year: 'numeric', month: '2-digit', day: '2-digit',\n  hour: '2-digit', minute: '2-digit', second: '2-digit',\n  hour12: true,\n});\nconst dateStr = new Date().toLocaleDateString('en-US', {\n  timeZone: tz,\n  year: 'numeric', month: 'short', day: '2-digit'\n});\n\n// core fields\nconst city = data.name || $node[\"Expand Cities to Items\"].json.city_config?.city || 'Unknown';\nconst temp = Number(data.main?.temp);\nconst tempRounded = Math.round(temp);\nconst humidity = Number(data.main?.humidity);\nconst windKmh = Math.round(Number(data.wind?.speed || 0) * 3.6);\nconst condition = (data.weather?.[0]?.description || '').trim();\nconst condLower = condition.toLowerCase();\n\n// alert rules\nconst precipWords = ['rain','snow','drizzle','storm','thunder'];\nlet alertType = 'none';\nif (precipWords.some(w => condLower.includes(w))) alertType = 'precipitation';\nelse if (unit === 'C' && temp > 32) alertType = 'heat';\nelse if (unit === 'C' && temp < 0) alertType = 'frost';\n\n// extra metrics\nconst feelsLike = data.main?.feels_like;\nconst pressure = data.main?.pressure;\nconst visibilityKm = data.visibility != null ? Math.round(data.visibility/1000) : null;\nconst clouds = data.clouds?.all;\nconst sunriseLocal = data.sys?.sunrise ? new Date(data.sys.sunrise*1000).toLocaleTimeString('en-US', { timeZone: tz, hour: '2-digit', minute: '2-digit' }) : null;\nconst sunsetLocal  = data.sys?.sunset  ? new Date(data.sys.sunset*1000).toLocaleTimeString('en-US', { timeZone: tz, hour: '2-digit', minute: '2-digit' }) : null;\n\nconst extraMetrics = {\n  feels_like: feelsLike,\n  pressure,\n  visibility_km: visibilityKm,\n  clouds_percent: clouds,\n  sunrise_local: sunriseLocal,\n  sunset_local: sunsetLocal\n};\n\nconst summaryHtml = `\n  <h2>Daily Weather - ${city}</h2>\n  <p><b>Date:</b> ${dateStr}</p>\n  <p><b>Temp:</b> ${tempRounded}°${unit}</p>\n  <p><b>Feels like:</b> ${feelsLike != null ? Math.round(feelsLike) + '°' + unit : 'N/A'}</p>\n  <p><b>Humidity:</b> ${humidity}%</p>\n  <p><b>Wind:</b> ${windKmh} km/hr</p>\n  <p><b>Condition:</b> ${condition}</p>\n  <p><b>Alert:</b> ${alertType === 'none' ? 'None' : alertType}</p>\n  <p><b>Extras:</b> Pressure: ${pressure ?? 'N/A'} hPa | Visibility: ${visibilityKm ?? 'N/A'} km | Clouds: ${clouds ?? 'N/A'}% | Sunrise: ${sunriseLocal ?? 'N/A'} | Sunset: ${sunsetLocal ?? 'N/A'}</p>\n`;\n\nreturn {\n  json: {\n    run_at: runAtUtc,\n    run_at_local: runAtLocal,\n    timezone: tz,\n    date_str: dateStr,\n\n    city,\n    temperature: temp,\n    temperature_unit: unit,\n    condition,\n    humidity,\n    wind_speed: windKmh,\n    alert_type: alertType,\n\n    extra_metrics: extraMetrics,\n\n    weather_summary_html: summaryHtml,\n\n    raw_response: data,\n    recipient_email: $node[\"Expand Cities to Items\"].json.recipient_email\n  }\n};"
+      },
+      "id": "d30771fb-0ece-423b-b913-a9be6d6600f3",
+      "name": "Format + Alerts + Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        528,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://YOUR_SUPABASE_URL/rest/v1/weather_logs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "YOUR_SUPABASE_ANON_KEY"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer YOUR_SUPABASE_ANON_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"run_at\": \"{{ $json.run_at }}\",\n  \"run_at_local\": \"{{ $json.run_at_local }}\",\n  \"timezone\": \"{{ $json.timezone }}\",\n  \"city\": \"{{ $json.city }}\",\n  \"temperature\": {{ $json.temperature }},\n  \"temperature_unit\": \"{{ $json.temperature_unit }}\",\n  \"condition\": \"{{ $json.condition }}\",\n  \"humidity\": {{ $json.humidity }},\n  \"wind_speed\": {{ $json.wind_speed }},\n  \"alert_type\": \"{{ $json.alert_type }}\",\n  \"extra_metrics\": {{ JSON.stringify($json.extra_metrics) }},\n  \"raw_response\": {{ JSON.stringify($json.raw_response) }}\n}",
+        "options": {}
+      },
+      "id": "25114c2b-80f9-4c68-ba8c-21cad274035b",
+      "name": "Save to Supabase",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        768,
+        1056
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nif (!items.length) {\n  return { json: { subject: 'Daily Weather – No Data', html: '<p>No weather data generated.</p>', toEmail: 'your-email@example.com' } };\n}\n\nconst dateStr = items[0].json.date_str;\nconst tz = items[0].json.timezone;\nconst htmlBlocks = items.map(i => i.json.weather_summary_html).join('<hr/>');\n\nconst subject = `Daily Weather – ${dateStr} (${tz})`;\nconst html = `<h1>${subject}</h1>` + htmlBlocks;\n\nreturn {\n  json: {\n    subject,\n    html,\n    toEmail: items[0].json.recipient_email\n  }\n};"
+      },
+      "id": "af728771-4113-421e-b15d-75c98baedf32",
+      "name": "Build Email Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        768,
+        768
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "your-email@example.com",
+        "toEmail": "={{$json.toEmail}}",
+        "subject": "={{$json.subject}}",
+        "html": "={{$json.html}}",
+        "options": {}
+      },
+      "id": "644b3d12-8f65-41ee-b2cf-aca872f2fc3a",
+      "name": "Send Email (Digest)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1008,
+        768
+      ],
+      "webhookId": "9b486669-92e3-4e9a-8287-157482ec1e41",
+      "credentials": {
+        "smtp": {
+          "id": "",
+          "name": "SMTP_CREDENTIAL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "7020834e-51fb-4532-b204-b8ed8629fc1b",
+      "name": "Schedule Trigger1",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -416,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openweathermap.org/data/2.5/weather",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "lat",
+              "value": "={{$json.city_config.lat}}"
+            },
+            {
+              "name": "lon",
+              "value": "={{$json.city_config.lon}}"
+            },
+            {
+              "name": "appid",
+              "value": "YOUR_OPENWEATHER_API_KEY"
+            },
+            {
+              "name": "units",
+              "value": "={{$json.units}}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "5749092f-c002-42ba-86d9-2bdfcaee478a",
+      "name": "Get Weather",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        288,
+        912
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "HTTP Header Auth"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Config (Cities + TZ)": {
+      "main": [
+        [
+          {
+            "node": "Expand Cities to Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expand Cities to Items": {
+      "main": [
+        [
+          {
+            "node": "Get Weather",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format + Alerts + Metrics": {
+      "main": [
+        [
+          {
+            "node": "Build Email Digest",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Save to Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Email Digest": {
+      "main": [
+        [
+          {
+            "node": "Send Email (Digest)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger1": {
+      "main": [
+        [
+          {
+            "node": "Config (Cities + TZ)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Weather": {
+      "main": [
+        [
+          {
+            "node": "Format + Alerts + Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false,
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "50f1315c-92d0-40ae-9682-8f8a01644da7",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "dd3299b7a94a8323ef583736235432f239e9e23f0c6e4746940eeeca5335daaa"
+  },
+  "id": "IcxmaGSy91oehZQc",
+  "tags": []
+}
